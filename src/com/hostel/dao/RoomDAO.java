@@ -3,7 +3,10 @@ package com.hostel.dao;
 import com.hostel.config.DBConnection;
 import com.hostel.model.Room;
 
-import java.sql.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,22 +28,19 @@ public class RoomDAO implements CrudDAO<Room> {
 
     @Override
     public List<Room> getAll() throws SQLException {
-        return fetchRooms(false);
+        return fetchFromSummaryView(false);
     }
 
     public List<Room> getAvailableRooms() throws SQLException {
-        return fetchRooms(true);
+        return fetchFromSummaryView(true);
     }
 
-    private List<Room> fetchRooms(boolean availableOnly) throws SQLException {
+    private List<Room> fetchFromSummaryView(boolean availableOnly) throws SQLException {
         List<Room> rooms = new ArrayList<>();
-        String sql = "SELECT r.*, GROUP_CONCAT(s.full_name ORDER BY s.full_name SEPARATOR ', ') AS occupants " +
-                     "FROM rooms r " +
-                     "LEFT JOIN allotments a ON r.room_id = a.room_id AND a.vacated_date IS NULL " +
-                     "LEFT JOIN students s ON a.student_id = s.student_id " +
-                     (availableOnly ? "WHERE r.occupied_beds < r.capacity " : "") +
-                     "GROUP BY r.room_id " +
-                     "ORDER BY r.room_id ASC";
+        String sql = "SELECT room_id, room_number, room_type, capacity, occupied_beds, monthly_rent, occupants "
+                + "FROM v_room_occupancy_summary "
+                + (availableOnly ? "WHERE availability_status = 'AVAILABLE' " : "")
+                + "ORDER BY room_id ASC";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
@@ -58,10 +58,36 @@ public class RoomDAO implements CrudDAO<Room> {
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return mapRow(rs, false);
+                if (rs.next()) {
+                    return mapRow(rs, false);
+                }
             }
         }
         return null;
+    }
+
+    @Override
+    public boolean update(Room room) throws SQLException {
+        String sql = "UPDATE rooms SET room_number = ?, room_type = ?, capacity = ?, monthly_rent = ? WHERE room_id = ?";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, room.getRoomNumber());
+            ps.setString(2, room.getRoomType());
+            ps.setInt(3, room.getCapacity());
+            ps.setDouble(4, room.getMonthlyRent());
+            ps.setInt(5, room.getRoomId());
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    @Override
+    public boolean delete(int id) throws SQLException {
+        String sql = "DELETE FROM rooms WHERE room_id = ?";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, id);
+            return ps.executeUpdate() > 0;
+        }
     }
 
     private Room mapRow(ResultSet rs, boolean includeOccupants) throws SQLException {
