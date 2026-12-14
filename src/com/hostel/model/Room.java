@@ -40,10 +40,4 @@ public class Room {
     public boolean hasVacancy() {
         return occupiedBeds < capacity;
     }
-
-    @Override
-    public String toString() {
-        return String.format("ID: %d | Room: %s (%s) | Beds: %d/%d | Rent: ₹%.2f",
-                roomId, roomNumber, roomType, occupiedBeds, capacity, monthlyRent);
-    }
 }

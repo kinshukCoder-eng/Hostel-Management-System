@@ -27,9 +27,4 @@ public class Student extends Person {
     public String getGuardianPhone() { return guardianPhone; }
     public LocalDate getJoinDate() { return joinDate; }
     public String getStatus() { return status; }
-
-    @Override
-    public String toString() {
-        return String.format("ID: %d | Name: %s | Phone: %s | Status: %s", studentId, fullName, phone, status);
-    }
 }

@@ -12,6 +12,9 @@ import com.hostel.util.ConsoleUI.FormField;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 public class MainApp {
     private static final HostelService service = new HostelService();
@@ -70,10 +73,6 @@ public class MainApp {
                             System.out.println("\n" + ConsoleUI.GREEN + "Thank you for using Hostel Management System!" + ConsoleUI.RESET + "\n");
                             return;
                         }
-                        default -> {
-                            ConsoleUI.printError("Invalid choice.");
-                            ConsoleUI.waitForEnter();
-                        }
                     }
                 } catch (RoomFullException | StudentNotFoundException | StudentAlreadyAllottedException | IllegalArgumentException e) {
                     ConsoleUI.printError("Error: " + e.getMessage());
@@ -109,9 +108,9 @@ public class MainApp {
 
     private static void addRoom() throws SQLException {
         List<FormField> fields = List.of(
-                new FormField("Room Number (e.g., C-101)", ConsoleUI.roomNumberValidator()),
+                new FormField("Block (e.g., A, B, C)", ConsoleUI.blockValidator()),
+                new FormField("Room Number (e.g., 101)", ConsoleUI.roomNumberValidator()),
                 new FormField("Room Type (SINGLE/DOUBLE/TRIPLE)", ConsoleUI.roomTypeValidator()),
-                new FormField("Capacity", ConsoleUI.roomCapacityValidator(1)),
                 new FormField("Monthly Rent (₹)", ConsoleUI.positiveDouble("Monthly Rent"))
         );
 
@@ -120,13 +119,20 @@ public class MainApp {
             return;
         }
 
-        String number = inputs[0].toUpperCase();
-        String type = inputs[1].toUpperCase();
-        int capacity = Integer.parseInt(inputs[2]);
+        String block = inputs[0].toUpperCase();
+        String roomNo = inputs[1];
+        String fullRoomNumber = block + "-" + roomNo;
+        String type = inputs[2].toUpperCase();
+        int capacity = switch (type) {
+            case "SINGLE" -> 1;
+            case "DOUBLE" -> 2;
+            case "TRIPLE" -> 3;
+            default -> throw new IllegalArgumentException("Invalid room type: " + type);
+        };
         double rent = Double.parseDouble(inputs[3]);
 
-        service.addRoom(new Room(number, type, capacity, rent));
-        ConsoleUI.printSuccess("Room " + number + " added successfully.");
+        service.addRoom(new Room(fullRoomNumber, type, capacity, rent));
+        ConsoleUI.printSuccess("Room " + fullRoomNumber + " (" + type + ", Capacity: " + capacity + ") added successfully.");
         ConsoleUI.waitForEnter();
     }
 
@@ -155,21 +161,60 @@ public class MainApp {
 
     private static void allotRoom()
             throws SQLException, StudentNotFoundException, RoomFullException, StudentAlreadyAllottedException {
+        List<Student> unallottedStudents = service.getUnallottedActiveStudents();
+        if (unallottedStudents.isEmpty()) {
+            ConsoleUI.printMessageBox(
+                    "ALLOT ROOM TO STUDENT",
+                    "No unallotted active students available.",
+                    ConsoleUI.YELLOW
+            );
+            ConsoleUI.waitForEnter();
+            return;
+        }
+
+        List<Room> availableRooms = service.getAvailableRooms();
+        if (availableRooms.isEmpty()) {
+            ConsoleUI.printMessageBox(
+                    "ALLOT ROOM TO STUDENT",
+                    "No available rooms with vacant beds.",
+                    ConsoleUI.YELLOW
+            );
+            ConsoleUI.waitForEnter();
+            return;
+        }
+
+        Set<Integer> validStudentIds = unallottedStudents.stream()
+                .map(Student::getStudentId)
+                .collect(Collectors.toSet());
+        Set<Integer> validRoomIds = availableRooms.stream()
+                .map(Room::getRoomId)
+                .collect(Collectors.toSet());
+
         List<FormField> fields = List.of(
-                new FormField("Student ID", ConsoleUI.positiveInt("Student ID")),
-                new FormField("Room ID", ConsoleUI.positiveInt("Room ID"))
+                new FormField("Student ID", idInSetValidator("Student ID", validStudentIds, "available unallotted students")),
+                new FormField("Room ID", idInSetValidator("Room ID", validRoomIds, "available rooms"))
         );
 
-        String[] inputs = ConsoleUI.showForm("ALLOT ROOM TO STUDENT", fields);
+        String[] inputs = ConsoleUI.showAllotmentForm(
+                "ALLOT ROOM TO STUDENT", unallottedStudents, availableRooms, fields);
         if (inputs == null) {
             return;
         }
 
-        int studentId = Integer.parseInt(inputs[0]);
-        int roomId = Integer.parseInt(inputs[1]);
-
-        service.assignRoomToStudent(studentId, roomId);
+        service.assignRoomToStudent(Integer.parseInt(inputs[0]), Integer.parseInt(inputs[1]));
         ConsoleUI.printSuccess("Room allotted successfully.");
         ConsoleUI.waitForEnter();
+    }
+
+    private static Function<String, String> idInSetValidator(String label, Set<Integer> validIds, String listName) {
+        Function<String, String> positiveCheck = ConsoleUI.positiveInt(label);
+        return input -> {
+            String err = positiveCheck.apply(input);
+            if (err != null) {
+                return err;
+            }
+            int id = Integer.parseInt(input);
+            return validIds.contains(id) ? null : label + " " + id + " is not in the " + listName + " list.";
+        };
     }
 }

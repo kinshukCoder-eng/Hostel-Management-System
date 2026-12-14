@@ -42,12 +42,21 @@ public class ConsoleUI {
 
     private static final int DEFAULT_TERMINAL_WIDTH = 120;
     private static final int MAX_CELL_WIDTH = 36;
+    private static final int REFERENCE_CELL_WIDTH = 24;
+    private static final int MAX_NAME_LENGTH = 100;
+    private static final int MAX_EMAIL_LENGTH = 100;
+    private static final double MAX_DECIMAL_10_2 = 99999999.99;
     private static final Pattern ANSI_PATTERN = Pattern.compile("\033\\[[;\\d]*[ -/]*[@-~]");
     private static final Pattern MODE_CON_COLUMNS = Pattern.compile("(?i)columns\\s*:\\s*(\\d+)");
-    private static final Pattern FULL_NAME_PATTERN = Pattern.compile("^[a-zA-Z ]{2,}$");
-    private static final Pattern PHONE_PATTERN = Pattern.compile("^[0-9]{10}$");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
-    private static final Pattern ROOM_NUMBER_PATTERN = Pattern.compile("^[A-Za-z0-9-]{2,10}$");
+    private static final Pattern FULL_NAME_PATTERN = Pattern.compile("^(?!([A-Za-z])\\1+$)[A-Za-z]+(?: [A-Za-z]+)*$");
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^(?!(\\d)\\1{9})[6-9]\\d{9}$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+            "^(?!.*\\.\\.)(?=[A-Za-z0-9+_.-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9+_.-]*[A-Za-z0-9])?@"
+                    + "(?:(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,24}$"
+    );
+    private static final Pattern BLOCK_PATTERN = Pattern.compile("^[A-Za-z]{1,2}$");
+    private static final Pattern ROOM_NUMBER_PATTERN = Pattern.compile("^(?!0+$)\\d{2,4}$");
+    private static final Pattern TWO_DECIMAL_PATTERN = Pattern.compile("^(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$");
 
     private static final AtomicBoolean altBufferActive = new AtomicBoolean(false);
     private static final AtomicBoolean shutdownHookRegistered = new AtomicBoolean(false);
@@ -102,24 +111,14 @@ public class ConsoleUI {
         if (altBufferActive.compareAndSet(false, true)) {
             writeOut(ALT_SCREEN_ON + HIDE_CURSOR + CLEAR_IN_PLACE);
         } else {
-            clearScreen();
+            writeOut(CLEAR_IN_PLACE + HIDE_CURSOR);
         }
     }
 
-    /**
-     * Restores the normal terminal screen buffer and makes the cursor visible again.
-     */
     public static void restoreConsole() {
         if (altBufferActive.compareAndSet(true, false)) {
             writeOut(ALT_SCREEN_OFF + SHOW_CURSOR + RESET);
         }
-    }
-
-    /**
-     * Moves cursor to top-left and clears to end of screen without pushing frames to scrollback.
-     */
-    public static void clearScreen() {
-        writeOut(CLEAR_IN_PLACE + HIDE_CURSOR);
     }
 
     private static void writeOut(CharSequence text) {
@@ -342,6 +341,15 @@ public class ConsoleUI {
      * Typing '0' at any field cancels the form and returns null.
      */
     public static String[] showForm(String title, List<FormField> fields) {
+        return showForm(title, fields, null, 0);
+    }
+
+    private enum FieldState {
+        PENDING, ACTIVE, DONE, ERROR
+    }
+
+    private static String[] showForm(
+            String title, List<FormField> fields, String referenceHeader, int preferredBoxWidth) {
         int termWidth = getTerminalWidth();
 
         int labelWidth = 0;
@@ -349,34 +357,46 @@ public class ConsoleUI {
             labelWidth = Math.max(labelWidth, field.getLabel().length());
         }
 
-        String cancelHint = YELLOW + "Type '0' at any field to cancel" + RESET;
-        int desiredWidth = Math.max(64, Math.max(labelWidth + 30, visibleLength(cancelHint) + 8));
-        int boxWidth = Math.min(desiredWidth, Math.max(60, termWidth - 4));
-        if (boxWidth < labelWidth + 18) {
-            boxWidth = labelWidth + 18;
+        String cancelHint = MUTED_GRAY + "Press " + YELLOW + "0" + MUTED_GRAY + " at any field to cancel" + RESET;
+        int desiredWidth = Math.max(68, Math.max(labelWidth + 34, visibleLength(cancelHint) + 10));
+        int boxWidth;
+        if (preferredBoxWidth > 0) {
+            boxWidth = Math.max(preferredBoxWidth, labelWidth + 22);
+        } else {
+            boxWidth = Math.min(desiredWidth, Math.max(62, termWidth - 4));
+            if (boxWidth < labelWidth + 22) {
+                boxWidth = labelWidth + 22;
+            }
         }
 
         int innerWidth = boxWidth - 2;
-        int inputWidth = innerWidth - 2 - labelWidth - 2 - 2;
+        int inputWidth = innerWidth - labelWidth - 9;
         int padLen = leftPaddingLength(boxWidth, termWidth);
         String pad = " ".repeat(padLen);
-        int inputStartCol = padLen + labelWidth + 6; // 1-based ANSI column
+        int inputStartCol = padLen + labelWidth + 9; // 1-based ANSI column after "│  ▸ <label> : "
 
-        StringBuilder sb = new StringBuilder(1024);
+        StringBuilder sb = new StringBuilder(referenceHeader != null ? referenceHeader.length() + 1024 : 1024);
         sb.append(CLEAR_IN_PLACE).append(HIDE_CURSOR).append('\n');
-        appendBoxBorder(sb, pad, '┌', '─', '┐', innerWidth);
+        if (referenceHeader != null && !referenceHeader.isEmpty()) {
+            sb.append(referenceHeader);
+            if (!referenceHeader.endsWith("\n")) {
+                sb.append('\n');
+            }
+            sb.append('\n');
+        }
+        appendBoxBorder(sb, pad, '╭', '─', '╮', innerWidth);
         appendBoxRow(sb, pad, '│', centerVisible(BOLD_CYAN + title + RESET, innerWidth));
         appendBoxBorder(sb, pad, '├', '─', '┤', innerWidth);
         appendBoxRow(sb, pad, '│', " ".repeat(innerWidth));
 
         for (FormField field : fields) {
-            sb.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, "", inputWidth)).append('\n');
+            sb.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, "", inputWidth, FieldState.PENDING)).append('\n');
         }
 
         appendBoxRow(sb, pad, '│', " ".repeat(innerWidth));
         appendBoxBorder(sb, pad, '├', '─', '┤', innerWidth);
         appendBoxRow(sb, pad, '│', centerVisible(cancelHint, innerWidth));
-        appendBoxBorder(sb, pad, '└', '─', '┘', innerWidth);
+        appendBoxBorder(sb, pad, '╰', '─', '╯', innerWidth);
 
         writeOut(sb);
 
@@ -389,7 +409,13 @@ public class ConsoleUI {
             int rowsUp = 5 + (n - 1 - i);
 
             while (true) {
-                writeOut("\033[" + rowsUp + "A\033[" + inputStartCol + "G" + SHOW_CURSOR);
+                StringBuilder prompt = new StringBuilder(256);
+                prompt.append(HIDE_CURSOR)
+                        .append("\033[").append(rowsUp).append("A\033[1G").append(CLEAR_LINE)
+                        .append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, "", inputWidth, FieldState.ACTIVE))
+                        .append("\033[").append(inputStartCol).append("G")
+                        .append(SHOW_CURSOR);
+                writeOut(prompt);
 
                 String raw = scanner.nextLine().trim();
 
@@ -404,13 +430,13 @@ public class ConsoleUI {
                 update.append(HIDE_CURSOR).append("\033[1A\033[1G").append(CLEAR_LINE);
 
                 if (error == null) {
-                    update.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, raw, inputWidth));
+                    update.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, raw, inputWidth, FieldState.DONE));
                     update.append("\033[").append(rowsUp).append("B\033[1G").append(CLEAR_LINE);
                     writeOut(update);
                     values[i] = raw;
                     break;
                 } else {
-                    update.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, "", inputWidth));
+                    update.append(buildFormFieldLine(pad, innerWidth, field.getLabel(), labelWidth, "", inputWidth, FieldState.ERROR));
                     update.append("\033[").append(rowsUp).append("B\033[1G").append(CLEAR_LINE);
                     String errText = RED + "✗ " + error + RESET;
                     int errPad = leftPaddingLength(visibleLength(errText), termWidth);
@@ -424,12 +450,213 @@ public class ConsoleUI {
         return values;
     }
 
+    /**
+     * Renders equal-height Available Students (Unallotted) and Available Rooms tables side-by-side
+     * above the interactive allotment form, with the form box stretched to match their exact combined width.
+     * Falls back to a matched-width vertical stack on narrow terminals.
+     */
+    public static String[] showAllotmentForm(
+            String title, List<Student> students, List<Room> rooms, List<FormField> fields) {
+        int termWidth = getTerminalWidth();
+        String referenceHeader = buildAllotmentReferenceHeader(students, rooms, termWidth);
+        int headerWidth = measureReferenceWidth(referenceHeader);
+        return showForm(title, fields, referenceHeader, headerWidth);
+    }
+
+    private static int measureReferenceWidth(String referenceHeader) {
+        if (referenceHeader == null || referenceHeader.isEmpty()) {
+            return 0;
+        }
+        int maxWidth = 0;
+        for (String line : referenceHeader.split("\n")) {
+            String trimmed = line.stripLeading();
+            if (!trimmed.isEmpty()) {
+                maxWidth = Math.max(maxWidth, visibleLength(trimmed));
+            }
+        }
+        return maxWidth;
+    }
+
+    public static String buildAllotmentReferenceHeader(
+            List<Student> students, List<Room> rooms, int termWidth) {
+        String[] studentHeaders = {"ID", "Full Name", "Phone"};
+        List<String[]> studentRows = new ArrayList<>();
+        for (Student student : students) {
+            studentRows.add(new String[]{
+                    String.valueOf(student.getStudentId()),
+                    student.getFullName(),
+                    student.getPhone()
+            });
+        }
+
+        String[] roomHeaders = {"ID", "Room No", "Type", "Occupancy", "Rent"};
+        List<String[]> roomRows = new ArrayList<>();
+        for (Room room : rooms) {
+            roomRows.add(new String[]{
+                    String.valueOf(room.getRoomId()),
+                    BOLD_WHITE + room.getRoomNumber() + RESET,
+                    styleRoomType(room.getRoomType()),
+                    formatOccupancy(room),
+                    GREEN + String.format("₹%,.2f", room.getMonthlyRent()) + RESET
+            });
+        }
+
+        // Measure natural widths first to decide side-by-side vs stacked layout
+        List<String> probeStudents = buildTableLines(
+                "AVAILABLE STUDENTS (UNALLOTTED)", studentHeaders, studentRows, REFERENCE_CELL_WIDTH, 0);
+        List<String> probeRooms = buildTableLines(
+                "AVAILABLE ROOMS", roomHeaders, roomRows, REFERENCE_CELL_WIDTH, 0);
+
+        int leftWidth = visibleLength(probeStudents.get(0));
+        int rightWidth = visibleLength(probeRooms.get(0));
+        int gap = 2;
+
+        StringBuilder sb = new StringBuilder(2048);
+        if (leftWidth + gap + rightWidth <= termWidth - 2) {
+            // Equalize data row count so both top boxes share the exact same height
+            int maxDataRows = Math.max(studentRows.size(), roomRows.size());
+            while (studentRows.size() < maxDataRows) {
+                studentRows.add(new String[]{"", "", ""});
+            }
+            while (roomRows.size() < maxDataRows) {
+                roomRows.add(new String[]{"", "", "", "", ""});
+            }
+
+            List<String> studentLines = buildTableLines(
+                    "AVAILABLE STUDENTS (UNALLOTTED)", studentHeaders, studentRows, REFERENCE_CELL_WIDTH, 0);
+            List<String> roomLines = buildTableLines(
+                    "AVAILABLE ROOMS", roomHeaders, roomRows, REFERENCE_CELL_WIDTH, 0);
+
+            int combinedWidth = leftWidth + gap + rightWidth;
+            String pad = " ".repeat(leftPaddingLength(combinedWidth, termWidth));
+            String spacer = " ".repeat(gap);
+
+            for (int r = 0; r < studentLines.size(); r++) {
+                sb.append(pad).append(studentLines.get(r)).append(spacer).append(roomLines.get(r)).append('\n');
+            }
+        } else {
+            int targetWidth = Math.max(leftWidth, rightWidth);
+            List<String> studentLines = buildTableLines(
+                    "AVAILABLE STUDENTS (UNALLOTTED)", studentHeaders, studentRows, REFERENCE_CELL_WIDTH, targetWidth);
+            List<String> roomLines = buildTableLines(
+                    "AVAILABLE ROOMS", roomHeaders, roomRows, REFERENCE_CELL_WIDTH, targetWidth);
+
+            String pad = " ".repeat(leftPaddingLength(targetWidth, termWidth));
+            for (String line : studentLines) {
+                sb.append(pad).append(line).append('\n');
+            }
+            sb.append('\n');
+            for (String line : roomLines) {
+                sb.append(pad).append(line).append('\n');
+            }
+        }
+
+        return sb.toString();
+    }
+
+    private static List<String> buildTableLines(
+            String title, String[] headers, List<String[]> rows, int maxCellWidth, int minTableWidth) {
+        int colCount = headers.length;
+        int[] colWidths = new int[colCount];
+        for (int c = 0; c < colCount; c++) {
+            colWidths[c] = visibleLength(headers[c]);
+        }
+
+        for (String[] row : rows) {
+            for (int c = 0; c < colCount && c < row.length; c++) {
+                int cellLen = visibleLength(row[c]);
+                colWidths[c] = Math.min(maxCellWidth, Math.max(colWidths[c], cellLen));
+            }
+        }
+
+        int tableWidth = 1;
+        for (int w : colWidths) {
+            tableWidth += w + 3;
+        }
+
+        int requiredWidth = Math.max(visibleLength(title) + 6, minTableWidth);
+        if (tableWidth < requiredWidth) {
+            colWidths[colCount - 1] += (requiredWidth - tableWidth);
+            tableWidth = requiredWidth;
+        }
+
+        int innerWidth = tableWidth - 2;
+        List<String> lines = new ArrayList<>(rows.size() + 6);
+        lines.add(CYAN + "╭" + "─".repeat(innerWidth) + "╮" + RESET);
+        lines.add(CYAN + "│" + RESET + centerVisible(BOLD_CYAN + title + RESET, innerWidth) + CYAN + "│" + RESET);
+        lines.add(CYAN + "├" + buildInnerHorizontal('┬', colWidths) + "┤" + RESET);
+
+        StringBuilder headerLine = new StringBuilder();
+        headerLine.append(CYAN).append('│').append(RESET);
+        for (int c = 0; c < colCount; c++) {
+            headerLine.append(' ')
+                    .append(BOLD_CYAN)
+                    .append(padRightVisible(headers[c], colWidths[c]))
+                    .append(RESET)
+                    .append(' ')
+                    .append(CYAN).append('│').append(RESET);
+        }
+        lines.add(headerLine.toString());
+        lines.add(CYAN + "├" + buildInnerHorizontal('┼', colWidths) + "┤" + RESET);
+
+        for (String[] row : rows) {
+            StringBuilder rowLine = new StringBuilder();
+            rowLine.append(CYAN).append('│').append(RESET);
+            for (int c = 0; c < colCount; c++) {
+                String rawCell = c < row.length && row[c] != null ? row[c] : "";
+                rowLine.append(' ')
+                        .append(formatCell(rawCell, colWidths[c]))
+                        .append(' ')
+                        .append(CYAN).append('│').append(RESET);
+            }
+            lines.add(rowLine.toString());
+        }
+
+        lines.add(CYAN + "╰" + buildInnerHorizontal('┴', colWidths) + "╯" + RESET);
+        return lines;
+    }
+
+    private static String buildInnerHorizontal(char mid, int[] colWidths) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < colWidths.length; i++) {
+            sb.append("─".repeat(colWidths[i] + 2));
+            if (i < colWidths.length - 1) {
+                sb.append(mid);
+            }
+        }
+        return sb.toString();
+    }
+
     private static String buildFormFieldLine(
-            String pad, int innerWidth, String label, int labelWidth, String value, int inputWidth) {
+            String pad, int innerWidth, String label, int labelWidth, String value, int inputWidth, FieldState state) {
         String paddedLabel = padRightVisible(label, labelWidth);
         String displayVal = truncatePlain(value, Math.max(1, inputWidth));
-        String content = "  " + BOLD_WHITE + paddedLabel + RESET + ": " + CYAN + displayVal + RESET;
+        String icon = switch (state) {
+            case ACTIVE -> BOLD_CYAN + "▸" + RESET;
+            case DONE -> GREEN + "✓" + RESET;
+            case ERROR -> RED + "✗" + RESET;
+            case PENDING -> MUTED_GRAY + "•" + RESET;
+        };
+        String labelColor = switch (state) {
+            case ACTIVE -> BOLD_CYAN;
+            case ERROR -> RED;
+            default -> BOLD_WHITE;
+        };
+        String content = "  " + icon + " " + labelColor + paddedLabel + RESET
+                + MUTED_GRAY + " : " + RESET + CYAN + displayVal + RESET;
         return pad + CYAN + "│" + RESET + padRightVisible(content, innerWidth) + CYAN + "│" + RESET;
+    }
+
+    private static String styleRoomType(String roomType) {
+        if (roomType == null) {
+            return "";
+        }
+        return switch (roomType.toUpperCase()) {
+            case "SINGLE" -> CYAN + roomType + RESET;
+            case "DOUBLE" -> BOLD_WHITE + roomType + RESET;
+            case "TRIPLE" -> YELLOW + roomType + RESET;
+            default -> roomType;
+        };
     }
 
     /**
@@ -440,10 +667,6 @@ public class ConsoleUI {
         String[] headers = {"ID", "Room No", "Type", "Occupancy", "Occupants", "Monthly Rent"};
         List<String[]> rows = new ArrayList<>();
         for (Room room : rooms) {
-            int capacity = Math.max(0, room.getCapacity());
-            int occupied = Math.max(0, Math.min(capacity, room.getOccupiedBeds()));
-
-            String occupancyBar = buildOccupancyBar(occupied, capacity);
             String rawOccupants = room.getOccupants();
             String occupantsDisplay = "None".equals(rawOccupants)
                     ? MUTED_GRAY + "None" + RESET
@@ -451,14 +674,20 @@ public class ConsoleUI {
 
             rows.add(new String[]{
                     String.valueOf(room.getRoomId()),
-                    room.getRoomNumber(),
-                    room.getRoomType(),
-                    occupancyBar,
+                    BOLD_WHITE + room.getRoomNumber() + RESET,
+                    styleRoomType(room.getRoomType()),
+                    formatOccupancy(room),
                     occupantsDisplay,
-                    String.format("₹%.2f", room.getMonthlyRent())
+                    GREEN + String.format("₹%,.2f", room.getMonthlyRent()) + RESET
             });
         }
         printTable(title, headers, rows, emptyMessage);
+    }
+
+    private static String formatOccupancy(Room room) {
+        int capacity = Math.max(0, room.getCapacity());
+        int occupied = Math.max(0, Math.min(capacity, room.getOccupiedBeds()));
+        return buildOccupancyBar(occupied, capacity);
     }
 
     private static String buildOccupancyBar(int occupied, int capacity) {
@@ -469,12 +698,13 @@ public class ConsoleUI {
         int vacant = capacity - occupied;
 
         String bar = "[" + "█".repeat(filledSlots) + "░".repeat(emptySlots) + "]";
+        String paddedBar = padRightVisible(bar, Math.max(5, barSlots + 2));
         if (vacant <= 0) {
-            return RED + bar + " FULL" + RESET;
+            return RED + paddedBar + " FULL" + RESET;
         } else if (vacant == 1) {
-            return YELLOW + bar + " " + occupied + "/" + capacity + RESET;
+            return YELLOW + paddedBar + " " + occupied + "/" + capacity + RESET;
         } else {
-            return GREEN + bar + " " + occupied + "/" + capacity + RESET;
+            return GREEN + paddedBar + " " + occupied + "/" + capacity + RESET;
         }
     }
 
@@ -534,87 +764,24 @@ public class ConsoleUI {
         printTable(title, headers, rows, emptyMessage);
     }
 
-    /**
-     * Renders a generic centered single-line Unicode bordered table in a single flush
-     * with cyan headers and subtle alternating row dimming.
-     */
     public static void printTable(String title, String[] headers, List<String[]> rows, String emptyMessage) {
         if (rows == null || rows.isEmpty()) {
             printMessageBox(title, emptyMessage, YELLOW);
             return;
         }
 
-        int colCount = headers.length;
-        int[] colWidths = new int[colCount];
-        for (int c = 0; c < colCount; c++) {
-            colWidths[c] = visibleLength(headers[c]);
-        }
-
-        for (String[] row : rows) {
-            for (int c = 0; c < colCount && c < row.length; c++) {
-                int cellLen = visibleLength(row[c]);
-                colWidths[c] = Math.min(MAX_CELL_WIDTH, Math.max(colWidths[c], cellLen));
-            }
-        }
-
-        int tableWidth = 1;
-        for (int w : colWidths) {
-            tableWidth += w + 3;
-        }
-
-        int minTitleWidth = visibleLength(title) + 6;
-        if (tableWidth < minTitleWidth) {
-            colWidths[colCount - 1] += (minTitleWidth - tableWidth);
-            tableWidth = minTitleWidth;
-        }
-
+        List<String> lines = buildTableLines(title, headers, rows, MAX_CELL_WIDTH, 0);
+        int tableWidth = visibleLength(lines.get(0));
         int termWidth = getTerminalWidth();
         String pad = " ".repeat(leftPaddingLength(tableWidth, termWidth));
-        int innerWidth = tableWidth - 2;
 
         StringBuilder sb = new StringBuilder(2048);
         sb.append(CLEAR_IN_PLACE).append(HIDE_CURSOR).append('\n');
-
-        // Title banner
-        appendBoxBorder(sb, pad, '┌', '─', '┐', innerWidth);
-        appendBoxRow(sb, pad, '│', centerVisible(BOLD_CYAN + title + RESET, innerWidth));
-
-        // Header top border
-        sb.append(pad).append(CYAN).append(buildHorizontalBorder('├', '┬', '┤', colWidths)).append(RESET).append('\n');
-
-        // Header labels (cyan bold)
-        sb.append(pad).append(CYAN).append('│').append(RESET);
-        for (int c = 0; c < colCount; c++) {
-            sb.append(' ')
-                    .append(BOLD_CYAN)
-                    .append(padRightVisible(headers[c], colWidths[c]))
-                    .append(RESET)
-                    .append(' ')
-                    .append(CYAN).append('│').append(RESET);
-        }
-        sb.append('\n');
-
-        // Header-body divider
-        sb.append(pad).append(CYAN).append(buildHorizontalBorder('├', '┼', '┤', colWidths)).append(RESET).append('\n');
-
-        // Data rows (crisp bright white text, preserving cell colors)
-        for (String[] row : rows) {
-            sb.append(pad).append(CYAN).append('│').append(RESET);
-            for (int c = 0; c < colCount; c++) {
-                String rawCell = c < row.length && row[c] != null ? row[c] : "";
-                String formattedCell = formatCell(rawCell, colWidths[c]);
-                sb.append(' ')
-                        .append(formattedCell)
-                        .append(' ')
-                        .append(CYAN).append('│').append(RESET);
-            }
-            sb.append('\n');
+        for (String line : lines) {
+            sb.append(pad).append(line).append('\n');
         }
 
-        // Bottom border
-        sb.append(pad).append(CYAN).append(buildHorizontalBorder('└', '┴', '┘', colWidths)).append(RESET).append('\n');
-
-        String countText = DIM + "Total records: " + rows.size() + RESET;
+        String countText = MUTED_GRAY + "• Total records: " + BOLD_WHITE + rows.size() + MUTED_GRAY + " •" + RESET;
         sb.append(" ".repeat(leftPaddingLength(visibleLength(countText), termWidth))).append(countText).append("\n\n");
 
         writeOut(sb);
@@ -628,18 +795,8 @@ public class ConsoleUI {
         return padRightVisible(truncatePlain(plain, width), width);
     }
 
-    private static String buildHorizontalBorder(char left, char mid, char right, int[] colWidths) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(left);
-        for (int i = 0; i < colWidths.length; i++) {
-            sb.append("─".repeat(colWidths[i] + 2));
-            sb.append(i == colWidths.length - 1 ? right : mid);
-        }
-        return sb.toString();
-    }
-
     /**
-     * Renders a centered single-line bordered message box in a single flush.
+     * Renders a centered rounded bordered message box in a single flush.
      */
     public static void printMessageBox(String title, String message, String color) {
         int termWidth = getTerminalWidth();
@@ -649,13 +806,13 @@ public class ConsoleUI {
 
         StringBuilder sb = new StringBuilder(512);
         sb.append(CLEAR_IN_PLACE).append(HIDE_CURSOR).append('\n');
-        appendBoxBorder(sb, pad, '┌', '─', '┐', innerWidth);
+        appendBoxBorder(sb, pad, '╭', '─', '╮', innerWidth);
         appendBoxRow(sb, pad, '│', centerVisible(BOLD_CYAN + title + RESET, innerWidth));
         appendBoxBorder(sb, pad, '├', '─', '┤', innerWidth);
         appendBoxRow(sb, pad, '│', " ".repeat(innerWidth));
         appendBoxRow(sb, pad, '│', centerVisible(color + message + RESET, innerWidth));
         appendBoxRow(sb, pad, '│', " ".repeat(innerWidth));
-        appendBoxBorder(sb, pad, '└', '─', '┘', innerWidth);
+        appendBoxBorder(sb, pad, '╰', '─', '╯', innerWidth);
         sb.append('\n');
 
         writeOut(sb);
@@ -714,10 +871,22 @@ public class ConsoleUI {
 
     public static Function<String, String> positiveDouble(String fieldName) {
         return input -> {
+            if (input == null || input.isEmpty()) {
+                return "Invalid " + fieldName.toLowerCase() + ". Enter a valid numeric amount.";
+            }
             try {
                 double val = Double.parseDouble(input);
+                if (!Double.isFinite(val)) {
+                    return "Invalid " + fieldName.toLowerCase() + ". Enter a valid numeric amount.";
+                }
                 if (val <= 0) {
                     return fieldName + " must be greater than 0.";
+                }
+                if (!TWO_DECIMAL_PATTERN.matcher(input).matches()) {
+                    return fieldName + " must be a standard number with at most 2 decimal places.";
+                }
+                if (val > MAX_DECIMAL_10_2) {
+                    return fieldName + " must not exceed 99999999.99.";
                 }
                 return null;
             } catch (NumberFormatException e) {
@@ -731,17 +900,30 @@ public class ConsoleUI {
     }
 
     public static Function<String, String> fullNameValidator() {
-        return regexValidator(FULL_NAME_PATTERN, "Full Name must be at least 2 characters (letters and spaces only).");
+        return input -> {
+            if (input == null || input.length() < 2 || !FULL_NAME_PATTERN.matcher(input).matches()) {
+                return "Full Name must be at least 2 letters (single spaces between words, letters only).";
+            }
+            if (input.length() > MAX_NAME_LENGTH) {
+                return "Full Name must not exceed 100 characters.";
+            }
+            return null;
+        };
     }
 
     public static Function<String, String> phoneValidator(String fieldName) {
-        return regexValidator(PHONE_PATTERN, fieldName + " must be exactly 10 digits.");
+        return regexValidator(
+                PHONE_PATTERN,
+                fieldName + " must be a valid 10-digit mobile number starting with 6-9."
+        );
     }
 
     public static BiFunction<String, String[], String> guardianPhoneValidator(int studentPhoneFieldIndex) {
+        Function<String, String> phoneCheck = phoneValidator("Guardian Phone");
         return (input, previousValues) -> {
-            if (input == null || !PHONE_PATTERN.matcher(input).matches()) {
-                return "Guardian Phone must be exactly 10 digits.";
+            String err = phoneCheck.apply(input);
+            if (err != null) {
+                return err;
             }
             if (previousValues != null
                     && studentPhoneFieldIndex >= 0
@@ -754,11 +936,42 @@ public class ConsoleUI {
     }
 
     public static Function<String, String> emailValidator() {
-        return regexValidator(EMAIL_PATTERN, "Enter a valid email address (e.g., user@example.com).");
+        return input -> {
+            if (input == null || input.isEmpty()) {
+                return "Enter a valid email address (e.g., user@example.com).";
+            }
+            if (input.length() > MAX_EMAIL_LENGTH) {
+                return "Email must not exceed 100 characters.";
+            }
+            if (!EMAIL_PATTERN.matcher(input).matches()) {
+                return "Enter a valid email address (e.g., user@example.com).";
+            }
+            int atIdx = input.indexOf('@');
+            if (atIdx > 64) {
+                return "Email username before '@' must not exceed 64 characters.";
+            }
+            String[] domainLabels = input.substring(atIdx + 1).split("\\.");
+            for (String label : domainLabels) {
+                if (label.length() > 63 || label.contains("--")) {
+                    return "Enter a valid email address (e.g., user@example.com).";
+                }
+            }
+            return null;
+        };
+    }
+
+    public static Function<String, String> blockValidator() {
+        return regexValidator(
+                BLOCK_PATTERN,
+                "Block must be 1-2 letters (e.g., A, B, C, AB)."
+        );
     }
 
     public static Function<String, String> roomNumberValidator() {
-        return regexValidator(ROOM_NUMBER_PATTERN, "Room Number must be 2-10 characters (letters, digits, or hyphens).");
+        return regexValidator(
+                ROOM_NUMBER_PATTERN,
+                "Room Number must be 2-4 digits and cannot be all zeros (e.g., 101)."
+        );
     }
 
     public static Function<String, String> roomTypeValidator() {
@@ -766,35 +979,6 @@ public class ConsoleUI {
             String upper = input == null ? "" : input.trim().toUpperCase();
             if (!upper.equals("SINGLE") && !upper.equals("DOUBLE") && !upper.equals("TRIPLE")) {
                 return "Room Type must be SINGLE, DOUBLE, or TRIPLE.";
-            }
-            return null;
-        };
-    }
-
-    public static BiFunction<String, String[], String> roomCapacityValidator(int roomTypeFieldIndex) {
-        return (input, previousValues) -> {
-            int capacity;
-            try {
-                capacity = Integer.parseInt(input);
-            } catch (NumberFormatException e) {
-                return "Invalid capacity. Enter a valid integer.";
-            }
-            if (previousValues != null
-                    && roomTypeFieldIndex >= 0
-                    && roomTypeFieldIndex < previousValues.length
-                    && previousValues[roomTypeFieldIndex] != null) {
-                String roomType = previousValues[roomTypeFieldIndex].trim().toUpperCase();
-                int expected = switch (roomType) {
-                    case "SINGLE" -> 1;
-                    case "DOUBLE" -> 2;
-                    case "TRIPLE" -> 3;
-                    default -> -1;
-                };
-                if (expected > 0 && capacity != expected) {
-                    return "Capacity must be " + expected + " for a " + roomType + " room.";
-                }
-            } else if (capacity <= 0) {
-                return "Capacity must be a positive number.";
             }
             return null;
         };

@@ -11,6 +11,7 @@ import com.hostel.model.Room;
 import com.hostel.model.Student;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -53,6 +54,19 @@ public class HostelService {
 
     public List<Student> getAllStudents() throws SQLException {
         return studentDAO.getAll();
+    }
+
+    public List<Student> getUnallottedActiveStudents() throws SQLException {
+        List<Student> allStudents = studentDAO.getAll();
+        Map<Integer, String> activeAllotments = allotmentDAO.getActiveStudentRooms();
+        List<Student> unallotted = new ArrayList<>();
+        for (Student student : allStudents) {
+            if ("ACTIVE".equalsIgnoreCase(student.getStatus())
+                    && !activeAllotments.containsKey(student.getStudentId())) {
+                unallotted.add(student);
+            }
+        }
+        return unallotted;
     }
 
     public List<AllotmentView> getActiveAllotments() throws SQLException {

@@ -1,8 +1,3 @@
-
-
-
-
-
 package com.hostel.dao;
 
 import com.hostel.config.DBConnection;
